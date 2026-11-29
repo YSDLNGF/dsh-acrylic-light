@@ -313,6 +313,23 @@ const GLASS_STYLE = [
   'html[data-dsh-acrylic-light] [class*="_archived"] [class*="_searchResultSnippet"]{',
   '  color:rgb(138 143 153)!important;',
   '}',
+
+  /* ── 插件页顶部栏裁切（配套 raisePageBar）────────────────────────
+     栏被抬到 .page 下之后需要两条修正：
+       ① 回到 flex 流的正常高度（原先由 pageBody 的 flex 布局撑），
+       ② 补回 pageBody 原本给的负 margin，否则左右对不齐。
+     ⚠ 不给任何底色：裁切靠的是物理挤压，铺色只会变成黑带。 */
+  'html[data-dsh-acrylic-light] [data-plugin-panel] > [data-plugin-bar]{',
+  '  flex:none!important;',
+  '  position:relative!important;',
+  '  top:auto!important;',
+  '  z-index:3!important;',
+  '  align-self:center!important;',
+  '  width:100%!important;',
+  '  max-width:960px!important;',
+  '  margin-inline:0!important;',
+  '  padding-inline:0!important;',
+  '}',
   /* 连带提亮底层静态色：上面几档都引用 bluish-200/300/400/600/700，
      直接在静态色这一层改，能一次覆盖所有引用者（包括写死用它们的组件）。
      ⚠ 不动 bluish-00/50/1000：它们被背景与品牌色共用。 */
@@ -832,6 +849,98 @@ window.__ModuleLoader__.load({
         const findSeat = () => document.querySelector('[data-conversation-content] [data-composer-seat]')
         const findScroll = () => document.querySelector('[data-conversation-content] [data-conversation-scroll]')
 
+        /* ══ 插件页顶部栏：抬出滚动容器 → 真裁切 ═════════════════════
+           与输入栏同一个手法：把「本该吸在顶部的条」从滚动容器里抬出去，
+           让 flex 把 .pageBody 压缩到它的下沿，内容滚到那里就被物理截断。
+
+           结构：section.page[data-plugin-panel]
+                   └ div.pageBody (overflow:hidden auto)
+                        └ div.pageBar (data-plugin-bar)
+           搬成：section.page
+                   ├ div.pageBar   ← 抬到这里
+                   └ div.pageBody  ← flex:1 被压缩，顶到栏下沿
+
+           ⚠ 为什么不用别的办法（都试过、都被否掉）：
+             · 给栏铺实色底 = 遮挡，用户会说"一块黑带"；
+             · clip-path 在 pageBody 上 = 会把栏本身一起裁掉；
+             · sticky 已经是官方行为，滚起来栏还在原地，不会断开内容。
+           只有物理搬移能让"内容到不了栏下面"。
+
+           ⚠ 关于 React 所有权（曾经引发"点插件空白"）：
+             pageBar 是条件渲染的，进详情时 React 会卸载它。
+             若此时栏已被搬走，React 按逻辑父节点找不到 → 抛错 → 白屏。
+             对策：只在**列表视图**搬（栏确实在 pageBody 里才动手），
+             并且一旦检测到栏不在预期位置就立刻放手、不再干预。 */
+        /* ── React 跨父节点删除兜底 ────────────────────────────────────
+           问题：我们一旦把 [data-plugin-bar] 移出 .pageBody，React 在卸载它时
+           仍会调用 pageBody.removeChild(bar)。此时 bar 的真实父节点是 .page，
+           浏览器抛 NotFoundError → 整棵插件页渲染中断 → 点插件空白。
+
+           这不是 React 的 bug：DOM 归 React 所有，我们擅自搬走本来就破坏了约定。
+           但要让裁切生效，又**必须**搬（scrollport 的顶边必须落在栏下沿）。
+           所以这里补一层最小兜底：只针对被我们搬过的那个节点，
+           把"按逻辑父节点删除"重定向到"从真实父节点删除"。
+
+           ⚠ 严格限定范围：只有 child 带 data-plugin-bar 属性且真实父节点
+             与调用者不一致时才介入；其余一切 DOM 操作原样放行，
+             不影响 DSH 任何正常渲染路径。
+           ⚠ 只包一层、幂等安装：重复执行不会叠加代理。 */
+        const installDetachGuard = () => {
+          if (installDetachGuard.done) return
+          installDetachGuard.done = true
+          const isOurs = (child) => child instanceof Element && child.hasAttribute('data-plugin-bar')
+          const rawRemove = Node.prototype.removeChild
+          Node.prototype.removeChild = function (child) {
+            try {
+              if (isOurs(child) && child.parentNode && child.parentNode !== this) {
+                return child.parentNode.removeChild(child)
+              }
+            } catch {}
+            return rawRemove.call(this, child)
+          }
+          const rawInsert = Node.prototype.insertBefore
+          Node.prototype.insertBefore = function (child, ref) {
+            try {
+              /* React 若想把栏插回 pageBody 而它还在别处，先摘干净再插，
+                 避免"已在树中"的插入语义差异。 */
+              if (isOurs(child) && child.parentNode && child.parentNode !== this && this.nodeType === 1) {
+                child.parentNode.removeChild(child)
+              }
+            } catch {}
+            return rawInsert.call(this, child, ref)
+          }
+        }
+        installDetachGuard()
+
+        const findPageBar = () => document.querySelector('[data-plugin-bar]')
+
+        const raisePageBar = () => {
+          const bar = findPageBar()
+          if (!bar) return false
+          const body = bar.parentElement
+          if (!body) return false
+          /* 已经搬好（父级不再是滚动容器）→ 直接返回，零 DOM 写入。
+             ⚠ 这里必须校验父级是 .page 才算"我们搬的"：
+               若父级既不是 pageBody 也不是 page，说明结构异常，
+               立刻放手交给 React，绝不二次干预。 */
+          if (body.getAttribute('data-plugin-body') === null) {
+            return body.hasAttribute('data-plugin-panel')
+          }
+          const page = body.parentElement
+          if (!page || !page.hasAttribute('data-plugin-panel')) return false
+          page.insertBefore(bar, body)
+          return true
+        }
+
+        let pageBarTimer = null
+        const schedulePageBar = () => {
+          if (pageBarTimer !== null) return
+          pageBarTimer = window.setTimeout(() => {
+            pageBarTimer = null
+            try { raisePageBar() } catch {}
+          }, 200)
+        }
+
         /* ── 阶段判断：官方靠 data-phase 切换输入栏位置 ────────────────
            官方 CSS（dsh-client-ui-conversation）：
              root[data-phase=hero]    新会话 -> scrollBody{justify-content:center}
@@ -1080,7 +1189,7 @@ window.__ModuleLoader__.load({
            定时器到点才真正查 DOM。开销可忽略。 */
         const startObserver = () => {
           if (observer) return
-          observer = new MutationObserver(() => scheduleLift())
+          observer = new MutationObserver(() => { scheduleLift(); schedulePageBar() })
           // body 一定存在（插件在渲染层加载时已挂载），退化情况用 documentElement
           const target = document.body ?? document.documentElement
           if (!target) return
@@ -1096,6 +1205,7 @@ window.__ModuleLoader__.load({
             const nudge = () => {
               retryLift.count = 0
               scheduleLift()
+        schedulePageBar()
               /* 插件页的栏也一起补一次：切到插件页时 React 会重建 DOM，
                  栏回到滚动容器内部，必须重新抬出去才能维持裁切。 */
             }
