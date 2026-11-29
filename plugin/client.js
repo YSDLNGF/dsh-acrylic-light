@@ -393,7 +393,7 @@ const GLASS_STYLE = [
   'html[data-dsh-acrylic-light] [role="tooltip"],',
   'html[data-dsh-acrylic-light] [role="menu"],',
   'html[data-dsh-acrylic-light] [role="listbox"],',
-  'html[data-dsh-acrylic-light] [role="dialog"],',
+  'html[data-dsh-acrylic-light] [role="dialog"]:not([data-shortcut-modal]),',
   'html[data-dsh-acrylic-light] [role="popover"],',
   'html[data-dsh-acrylic-light] [data-radix-popper-content-wrapper] > *{',
   /* 浮层要读字，所以给一层很淡的雾面底 —— 与输入栏不同：
@@ -603,6 +603,11 @@ const GLASS_STYLE = [
   '}',
   /* ── 无障碍：系统要求"降低透明度"时退回实色，保证可读 ───────── */
   '@media (prefers-reduced-transparency: reduce){',
+  '  html[data-dsh-acrylic-light] [data-shortcut-modal="settings"]{',
+  '    background:rgb(20 22 28 / 96%)!important;',
+  '    backdrop-filter:none!important;',
+  '    -webkit-backdrop-filter:none!important;',
+  '  }',
   '  html[data-dsh-acrylic-light] [data-composer-card]{',
   '    background:rgb(var(--acrylic-edge) / 88%)!important;',
   '    backdrop-filter:none!important;',
@@ -669,17 +674,120 @@ const GLASS_STYLE = [
   '  --acrylic-overlay-panel-light:rgb(250 250 252 / 82%);',
   '}',
 
-  /* 遮罩层：原来 --dsw-mask-blur 是 none，补上模糊 */
-  'html[data-dsh-acrylic-light] body{--dsw-mask-blur:none!important}',
+  /* ══ 设置弹窗：背景全透明 + 面板磨砂玻璃 ═══════════════════════════
+     官方结构（dsh-client-ui-settings-general，前缀 AnXs9G）：
+       div.AnXs9G_overlay { position:fixed; inset:0; background:var(--dsw-alias-bg-layer-2) }
+         div.AnXs9G_mask  { inset:...; background:var(--dsw-alias-bg-mask-1);
+                            backdrop-filter:var(--dsw-mask-blur) }
+         div.AnXs9G_panel { background:var(--dsw-alias-bg-layer-2) }  ← 设置窗口
 
-  /* ── 设置面板 ─────────────────────────────────────────────── */
-  'html[data-dsh-acrylic-light] [data-shortcut-modal="settings"]{',
-  '  background:var(--acrylic-overlay-panel-dark)!important;',
+     ⚠⚠ 两条硬限制（已用无头浏览器逐组实测，不是推测）：
+
+       ① **父层不能有 backdrop-filter**。
+          实测：mask 一旦带 blur，它下面的整片区域（含侧栏、主面板）全被糊掉，
+          而 panel 自己也变成"共享同一套模糊"——加 blur 等于没加。
+          所以遮罩必须完全不糊（--dsw-mask-blur:none），
+          模糊只留给 panel 自己那一层。
+
+       ② **祖先链上不能有 opacity / filter / transform**。
+          实测：给 overlay 加上 opacity:.999（哪怕几乎等于 1），
+          panel 的 backdrop-filter 立刻彻底失效，背后文字清晰可见。
+          这是规范行为：这些属性会创建新的 backdrop root，
+          backdrop-filter 就只能采样到 root 内部（透明），自然糊不出东西。
+          所以这里绝不能为了"淡一点"去给 overlay 加 opacity。
+
+       ③ 那块"黑"来自 overlay 的不透明 bg-layer-2，不是 mask 的 24%，
+          只清 mask 等于没动 —— 这条也踩过。
+
+     结论：遮罩层做成纯透明、不糊、无 opacity；
+           模糊只出现在 panel 一层。这也是 dsh-our-free-model 的 .ofm_nav 的做法
+           （它同样把 backdrop-filter 只放在自己要糊的那一层上）。 */
+
+  /* ① 遮罩：全透明、不糊、不碰 opacity */
+  'html[data-dsh-acrylic-light] body{--dsw-mask-blur:none!important}',
+  /* ⚠ 加 :has 限定，只命中"装着设置面板的那层 overlay"，
+     避免误伤其他组件里同名的 overlay（DSH 升级可能新增）。 */
+  'html[data-dsh-acrylic-light] [class*="_overlay"]:has([data-shortcut-modal="settings"]){background:transparent!important}',
+  'html[data-dsh-acrylic-light] [class*="_mask_"]{',
+  '  background:transparent!important;',
   '  backdrop-filter:none!important;',
   '  -webkit-backdrop-filter:none!important;',
   '}',
+  'html[data-dsh-acrylic-light] body{',
+  '  --dsw-alias-bg-mask-1:transparent!important;',
+  '  --dsw-alias-bg-mask-2:transparent!important;',
+  '}',
+
+  /* ══ 设置面板：自带发光的玻璃 ═════════════════════════════════════
+     用户要的效果：设置后面的字、以及被模糊的壁纸之上要有泛光，
+     也就是光要从背后内容里透出来，不能是边框上一圈亮线。
+
+     ══ 为什么前面所有尝试都没做成（实测定位，不是猜）══
+       为定位问题，把 49 条规则逐条渲染做二分，结论：
+         单是第 1 条 html,body{background:transparent} 就会让面板消失。
+       原因：面板自己没有底色，全靠 backdrop-filter 采样背后的东西。
+       而本主题把整页清成全透明，窗口内没有任何像素可采样，
+       于是 blur + brightness 采到的是一片空 —— 既不透也不亮，
+       表现出来就是用户说的：特别透、不糊、没有泛光。
+
+       那个参考插件能做出来，是因为它自己铺了 ofm_aurora 彩光层，
+       有东西可采样。我们这边没有这层，所以必须换做法。
+
+     ══ 现在的做法：不依赖采样，自己画光（中性灰）══
+       ① 底色：深色半透明玻璃，保证有形体、不会透成空；
+       ② 内部：两层 radial-gradient 柔光，位置错开、中心在面板内部，
+          所以看起来是面板内部泛出来的光，不是描边；
+       ③ backdrop-filter 保留但降到次要地位，采得到就采，不影响观感；
+       ④ 泛光收在面板内（用 background 的 radial 而不是 box-shadow），
+          不会向外扩成灰圈。
+
+     ══ 为什么最终定为中性灰，而不是彩色 ══
+       试过蓝紫（rgb 130 165 235 + 200 145 195），观感不错，
+       但那是写死的色值，只对某几张壁纸好看：
+         壁纸偏红/偏绿时，蓝紫压不住，会显脏；
+         换一张壁纸就要重调一次，不是能长期用的方案。
+       中性灰白和任何壁纸都共存：
+         深色壁纸上它是提亮，浅色壁纸上它是柔雾，
+         不抢壁纸的颜色，也不产生冲突色。
+       这是取舍：彩色更"有氛围"，但只适配一种壁纸；
+               灰白平淡一点，但换什么壁纸都不出错。
+
+     ⚠ 之前用 inset box-shadow 失败的原因：
+       box-shadow 的 inset 只能沿边界向内衰减，天然贴着边框 ——
+       这就是用户说的生硬地加到边框上。
+       radial-gradient 的光斑中心能放在面板内部任意位置，
+       才像是由内而外的发光。 */
+
+  'html[data-dsh-acrylic-light] [data-shortcut-modal="settings"]{',
+  '  z-index:1!important;',
+  '  background:',
+  '    radial-gradient(120% 90% at 28% 18%, rgb(210 214 222 / 30%) 0%, rgb(210 214 222 / 0%) 62%),',
+  '    radial-gradient(110% 85% at 76% 78%, rgb(178 184 194 / 24%) 0%, rgb(178 184 194 / 0%) 64%),',
+  '    radial-gradient(140% 110% at 50% 0%, rgb(255 255 255 / 16%) 0%, rgb(255 255 255 / 0%) 55%),',
+  '    rgb(17 20 26 / 68%)!important;',
+  '  backdrop-filter:blur(26px) saturate(160%)!important;',
+  '  -webkit-backdrop-filter:blur(26px) saturate(160%)!important;',
+  '  box-shadow:',
+  '    inset 0 1px 0 rgb(255 255 255 / 16%),',
+  '    inset 0 0 0 .5px rgb(255 255 255 / 9%),',
+  '    0 10px 44px rgb(0 0 0 / 38%)!important;',
+  '}',
   'html[data-dsh-acrylic-light] body:not([data-ds-dark-theme]) [data-shortcut-modal="settings"]{',
-  '  background:var(--acrylic-overlay-panel-light)!important;',
+  '  background:',
+  '    radial-gradient(120% 90% at 28% 18%, rgb(255 255 255 / 72%) 0%, rgb(255 255 255 / 0%) 62%),',
+  '    radial-gradient(110% 85% at 76% 78%, rgb(238 240 243 / 52%) 0%, rgb(238 240 243 / 0%) 64%),',
+  '    rgb(248 250 253 / 74%)!important;',
+  '  backdrop-filter:blur(26px) saturate(140%)!important;',
+  '  -webkit-backdrop-filter:blur(26px) saturate(140%)!important;',
+  '  box-shadow:',
+  '    inset 0 1px 0 rgb(255 255 255 / 72%),',
+  '    inset 0 0 0 .5px rgb(255 255 255 / 48%),',
+  '    0 10px 44px rgb(15 17 21 / 16%)!important;',
+  '}',
+
+  /* 面板内部不能有自己的灰底，否则把内部柔光盖住 */
+  'html[data-dsh-acrylic-light] [data-shortcut-modal="settings"] [class*="_nav"]{',
+  '  background:transparent!important;',
   '}',
 
 
@@ -773,7 +881,7 @@ const GLASS_STYLE = [
 
   /* 兜底：任何 role=dialog / menu / listbox 的浮层都补上模糊，
      覆盖上面没枚举到的第三方浮层。 */
-  'html[data-dsh-acrylic-light] [role="dialog"],',
+  'html[data-dsh-acrylic-light] [role="dialog"]:not([data-shortcut-modal]),',
   'html[data-dsh-acrylic-light] [role="menu"],',
   'html[data-dsh-acrylic-light] [role="listbox"]{',
   '  backdrop-filter:none!important;',
