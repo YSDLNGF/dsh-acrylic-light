@@ -407,7 +407,7 @@ try {
 } catch (error) {
   if (error?.code !== 'EBUSY' && error?.code !== 'EPERM' && error?.code !== 'EACCES') throw error
   info('')
-  info('⚠ DeepSeek Harness 正在运行，归档被占用，改用原地写入。')
+  info('⚠ 归档被其他进程占用（DSH 或别的程序），改用原地写入。')
   info('  备份已保存，写入完成后请完全退出 DSH 再启动，补丁才会生效。')
   writeInPlace(asarPath, rebuilt)
   wroteInPlace = true
@@ -435,7 +435,7 @@ info(`  归档：${asarPath}（${(statSync(asarPath).size / 1048576).toFixed(1)}
 info(`  备份：${backupDir}`)
 if (wroteInPlace) {
   info('')
-  info('⚠ 本次是原地写入（当时 DSH 正在运行）。')
+  info('⚠ 本次是原地写入（当时归档被占用）。')
   info('  请**完全退出** DeepSeek Harness（托盘图标 → 退出）再启动，补丁才会生效。')
 } else {
   info('\n下一步：完全退出 DeepSeek Harness 再启动，窗口才会透出壁纸。')

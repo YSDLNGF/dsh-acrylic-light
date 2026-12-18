@@ -282,8 +282,19 @@ function Test-HarnessRunning {
 }
 
 function Test-AsarWritable {
+  # 用共享方式测「能不能写」，不要用 FileShare.None（独占）。
+  #
+  # 为什么：只要还有**任何**进程开着 app.asar —— 不一定是 Harness，
+  # 文件扫描器、杀毒、别的 Electron 应用都可能 —— 独占打开就必然失败。
+  # 但这并不妨碍写入：patch-asar.mjs 自己也是用共享方式打开（openSync r+）。
+  #
+  # 用户报告：DSH 完全退出后仍一直显示「app.asar 被占用（可能有残留进程）」。
+  # 实测是另一个无关进程（通义千问）共享持有该文件；旧的独占检查因此永远
+  # 返回 false，白白等到超时。
+  #
+  # 这里测真正的条件：能以共享方式打开、并拿到写权限。
   try {
-    $stream = [System.IO.File]::Open($asar, 'Open', 'ReadWrite', 'None')
+    $stream = [System.IO.File]::Open($asar, 'Open', [System.IO.FileAccess]::ReadWrite, [System.IO.FileShare]::ReadWrite)
     $stream.Close()
     return $true
   } catch {
@@ -296,22 +307,20 @@ $free = $false
 $lastReport = Get-Date
 
 while ((Get-Date) -lt $deadline) {
-  # The ONLY thing that actually blocks patching is the target file being
-  # locked. The process check is merely used to word the status line.
+  # 要同时满足两件事才能打补丁：
+  #   1) 所有 DeepSeek Harness 进程都已退出；
+  #   2) app.asar 能以共享方式打开读写。
   #
-  # The old version required BOTH "no Harness process" AND "file writable",
-  # which is wrong in two ways:
-  #   * passing -Asar for some other copy (a backup, a second install) waited
-  #     forever on a running Harness that has nothing to do with that file;
-  #   * a Harness started from a different path also matched the name check.
-  $writable = Test-AsarWritable
-  if ($writable) { $free = $true; break }
-
+  # 旧版只测 FileShare.None 的独占可写 —— 只要有第三方进程开着这个文件，
+  # 哪怕它完全允许写，也会被判成「被占用」而一直等到超时（重试也没用）。
+  #
+  # 顺序和含义：能写 != 可以现在写。Harness 运行时也允许共享写，
+  # 所以必须同时确认它已经不在了，否则会在它读取时改文件。
   $running = Test-HarnessRunning
+  $writable = Test-AsarWritable
+  if ($writable -and -not $running) { $free = $true; break }
 
   # A live one-line status keeps the window from looking frozen.
-  # The old version only logged every 15s, so for the first quarter minute
-  # nothing changed on screen and users assumed it had hung.
   $elapsed = [int](((Get-Date) - ($deadline.AddMinutes(-$TimeoutMinutes))).TotalSeconds)
   if ($running) {
     Write-Host ("  已等 {0,3} 秒：Harness 还在运行，请从托盘退出 / still running" -f $elapsed) -NoNewline
@@ -326,13 +335,12 @@ while ((Get-Date) -lt $deadline) {
     if ($running) {
       Write-Log '等待中：app.asar 被占用（DeepSeek Harness 还在运行）'
     } else {
-      Write-Log '等待中：app.asar 被占用（可能有残留进程）'
+      Write-Log '等待中：app.asar 正在被释放（Harness 已退出，文件还被别的进程开着）'
     }
   }
 
   Start-Sleep -Milliseconds 800
 }
-
 # Clear the status line before proceeding.
 Write-Host ''
 if ($free) { Write-Log 'app.asar 已释放且可写 / asar released and writable' }

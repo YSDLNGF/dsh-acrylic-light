@@ -92,11 +92,14 @@ Write-Host "备份：$Backup"
 
 # -- make sure the file is not locked --
 try {
-  $stream = [System.IO.File]::Open($asar, 'Open', 'ReadWrite', 'None')
+  # shared mode, not exclusive: another process (a scanner, another app)
+  # holding the file with read/write sharing does not stop us from writing,
+  # while FileShare.None fails forever after Harness has already exited.
+  $stream = [System.IO.File]::Open($asar, 'Open', [System.IO.FileAccess]::ReadWrite, [System.IO.FileShare]::ReadWrite)
   $stream.Close()
 } catch {
   Write-Host ''
-  Write-Host 'app.asar 仍被占用 —— DeepSeek Harness 还没有完全退出。'
+  Write-Host 'app.asar 仍被占用 —— DeepSeek Harness 还没有完全退出，或别的程序正开着它。'
   Write-Host '请从托盘图标彻底退出，然后重试。'
   exit 3
 }
